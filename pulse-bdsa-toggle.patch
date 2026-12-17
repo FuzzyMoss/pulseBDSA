@@ -1,5 +1,5 @@
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 7fbe5de..5c88ebf 100644
+index 7fbe5de..29a2c8e 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -21,6 +21,7 @@
@@ -10,7 +10,7 @@ index 7fbe5de..5c88ebf 100644
          <intent>
              <action android:name="android.intent.action.MAIN" />
              <category android:name="android.intent.category.LAUNCHER" />
-@@ -127,6 +128,23 @@
+@@ -127,6 +128,22 @@
                  <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
              </intent-filter>
          </receiver>
@@ -23,10 +23,9 @@ index 7fbe5de..5c88ebf 100644
 +            <meta-data android:name="com.stormpanda.betterdualscreenassistant.plugin.API_VERSION" android:value="1" />
 +            <meta-data android:name="com.stormpanda.betterdualscreenassistant.plugin.TILE_ID" android:value="pulse_master" />
 +            <meta-data android:name="com.stormpanda.betterdualscreenassistant.plugin.TILE_TITLE" android:value="PULSE" />
-+            <meta-data android:name="com.stormpanda.betterdualscreenassistant.plugin.TILE_DESCRIPTION" android:value="點按開啟快速選單，長按開啟 App" />
++            <meta-data android:name="com.stormpanda.betterdualscreenassistant.plugin.TILE_DESCRIPTION" android:value="點按開關 PULSE，長按開啟快速選單" />
 +            <meta-data android:name="com.stormpanda.betterdualscreenassistant.plugin.TILE_ICON" android:resource="@drawable/ic_tile_pulse" />
 +            <meta-data android:name="com.stormpanda.betterdualscreenassistant.plugin.SUPPORTS_LONG_PRESS" android:value="true" />
-+            <meta-data android:name="com.stormpanda.betterdualscreenassistant.plugin.DISMISS_ON_CLICK" android:value="true" />
 +            <meta-data android:name="com.stormpanda.betterdualscreenassistant.plugin.DISMISS_ON_LONG_CLICK" android:value="true" />
 +            <meta-data android:name="com.stormpanda.betterdualscreenassistant.plugin.SUPPORTED_DEVICES" android:value="ayn_thor" />
 +        </receiver>
@@ -36,10 +35,10 @@ index 7fbe5de..5c88ebf 100644
  </manifest>
 diff --git a/app/src/main/java/com/kei/pulse/bdsa/BdsaTileReceiver.kt b/app/src/main/java/com/kei/pulse/bdsa/BdsaTileReceiver.kt
 new file mode 100644
-index 0000000..90a3e31
+index 0000000..aa6e162
 --- /dev/null
 +++ b/app/src/main/java/com/kei/pulse/bdsa/BdsaTileReceiver.kt
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,104 @@
 +package com.kei.pulse.bdsa
 +
 +import android.app.ActivityOptions
@@ -49,7 +48,6 @@ index 0000000..90a3e31
 +import android.net.Uri
 +import android.os.Bundle
 +import com.kei.pulse.AppContainer
-+import com.kei.pulse.MainActivity
 +import com.kei.pulse.TileControlActivity
 +import com.kei.pulse.appwatch.ForegroundAppMonitorService
 +import com.kei.pulse.data.PulseLog
@@ -65,7 +63,7 @@ index 0000000..90a3e31
 +import kotlinx.coroutines.sync.Mutex
 +import kotlinx.coroutines.sync.withLock
 +
-+/** BDSA tile: tap opens PULSE's quick panel, long press opens the app. */
++/** BDSA tile: tap toggles PULSE, long press opens the quick panel. */
 +class BdsaTileReceiver : BroadcastReceiver() {
 +
 +    override fun onReceive(context: Context, intent: Intent) {
@@ -73,26 +71,18 @@ index 0000000..90a3e31
 +        if (tileId != TILE_ID) return
 +        val app = context.applicationContext
 +
-+        when (intent.action) {
-+            "$PREFIX.TILE_LONG_CLICK" -> open(
-+                app,
-+                Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-+                intent.getIntExtra("top_display_id", 0),
-+            )
-+            "$PREFIX.TILE_CLICK", "$PREFIX.TILE_REFRESH" -> {
-+                val click = intent.action == "$PREFIX.TILE_CLICK"
-+                val display = intent.getIntExtra("bottom_display_id", 4)
-+                val pending = goAsync()
-+                scope.launch {
-+                    try {
-+                        lock.withLock { handle(app, click, display) }
-+                    } catch (e: Exception) {
-+                        PulseLog.e(TAG, "BDSA tile failed", e)
-+                        push(app, null, "PULSE 操作失敗")
-+                    } finally {
-+                        pending.finish()
-+                    }
-+                }
++        val action = intent.action
++        if (action != "$PREFIX.TILE_CLICK" && action != "$PREFIX.TILE_LONG_CLICK" && action != "$PREFIX.TILE_REFRESH") return
++        val display = intent.getIntExtra("bottom_display_id", 4)
++        val pending = goAsync()
++        scope.launch {
++            try {
++                lock.withLock { handle(app, action, display) }
++            } catch (e: Exception) {
++                PulseLog.e(TAG, "BDSA tile failed", e)
++                push(app, null, "PULSE 操作失敗")
++            } finally {
++                pending.finish()
 +            }
 +        }
 +    }
@@ -103,25 +93,32 @@ index 0000000..90a3e31
 +            .onFailure { PulseLog.e(TAG, "Failed to open PULSE", it) }
 +    }
 +
-+    private suspend fun handle(app: Context, click: Boolean, display: Int) {
++    private suspend fun handle(app: Context, action: String, display: Int) {
 +        val storage = AppContainer(app).settingsStorage
 +        val before = storage.settings.first()
-+        if (!click) {
++        if (action == "$PREFIX.TILE_REFRESH") {
 +            push(app, before.pulseEnabled)
 +            return
 +        }
-+        // The panel has no master switch and cannot set a mode while PULSE is off, so turn it on first.
-+        if (!before.pulseEnabled) {
-+            storage.persistPulseEnabled(true)
++        val longPress = action == "$PREFIX.TILE_LONG_CLICK"
++        // Tap flips the master switch. Long press only turns it on, because the panel cannot work while off.
++        val enable = longPress || !before.pulseEnabled
++        var message = if (enable) "PULSE ON" else "PULSE OFF"
++        if (enable != before.pulseEnabled) {
++            storage.persistPulseEnabled(enable)
++            // OFF: the service sees the flag, hands the device back to stock and stops itself.
 +            ForegroundAppMonitorService.start(app)
-+            ForegroundAppMonitorService.setGlobalMode(app, TilePlan.current(before))
-+            if (before.rgbMode != RgbMode.OFF) {
-+                runCatching { RgbController(app).switchLightsOnForPick() }
++            if (enable) {
++                val outcome = ForegroundAppMonitorService.setGlobalMode(app, TilePlan.current(before))
++                if (outcome == TilePlan.Outcome.FAILED) message = "PULSE 已開啟，但模式套用失敗"
++                if (before.rgbMode != RgbMode.OFF) {
++                    runCatching { RgbController(app).switchLightsOnForPick() }
++                }
 +            }
 +            PerformanceTileService.refreshActiveTile()
 +        }
-+        push(app, true)
-+        open(app, TileControlActivity.createPanelIntent(app), display)
++        push(app, enable, if (longPress) null else message)
++        if (longPress) open(app, TileControlActivity.createPanelIntent(app), display)
 +    }
 +
 +    private fun push(app: Context, on: Boolean?, toast: String? = null) {
