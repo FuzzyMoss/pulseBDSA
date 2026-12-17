@@ -10,7 +10,20 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: git apply pulse-bdsa-toggle.patch
-      - run: bash gradlew assembleDebug
+      - name: Restore signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" || { echo "Signing secrets are missing"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/pulse.p12"
+      - name: Build
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/pulse.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: pulse
+          ANDROID_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: bash gradlew assembleDebug
       - uses: actions/upload-artifact@v6
         with:
           name: pulse-bdsa
